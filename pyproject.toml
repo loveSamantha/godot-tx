@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "godot-tx"
+version = "0.4.0"
+description = "Lightweight runtime checkpoint, fork, rollback, semantic diff, and MCP stdio server for Godot 4 AI agents."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+godot-tx-mcp = "godot_tx_mcp:main"
+
+[tool.setuptools]
+py-modules = ["godot_tx_mcp"]
+package-dir = { "" = "mcp" }
