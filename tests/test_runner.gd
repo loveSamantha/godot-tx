@@ -98,6 +98,9 @@ func _run_all() -> void:
 		await _test_2d_world_support()
 		await _test_post_restore_physics_fidelity()
 		await _test_save_restore_missing_id_error()
+		await _test_deleted_scene_node_resurrection()
+		await _test_deleted_dynamic_node_reports_unrestorable()
+		await _test_stacked_rigidbody_jolt_drift_probe()
 	else:
 		print("  [RED] Skipping behavioral tests: res://addons/godot_tx/godot_tx.gd not implemented yet.")
 
@@ -302,4 +305,98 @@ func _test_save_restore_missing_id_error() -> void:
 	var res: Dictionary = tx.tx_restore(w, "does_not_exist")
 	_assert_eq(res.get("ok", true), false, "missing_checkpoint_returns_ok_false")
 	_assert_eq(res.get("error", ""), "ERR_CHECKPOINT_NOT_FOUND", "missing_checkpoint_structured_error_code")
+	_free_world(w)
+
+func _test_deleted_scene_node_resurrection() -> void:
+	var w := _make_3d_world()
+	await physics_frame
+	var prop_scene: PackedScene = load("res://tests/temp_prop.tscn")
+	var prop := prop_scene.instantiate() as Node3D
+	prop.name = "ResurrectMe"
+	prop.position = Vector3(2.0, 1.5, -3.0)
+	w.add_child(prop)
+
+	var tx = _load_tx()
+	tx.tx_save(w, "res0")
+
+	# Delete the scene-backed node after checkpoint
+	w.remove_child(prop)
+	prop.free()
+	_assert_true(not w.has_node("ResurrectMe"), "deleted_scene_node_gone_before_restore")
+
+	var res: Dictionary = tx.tx_restore(w, "res0")
+	_assert_true(res.get("ok", false), "resurrect_restore_ok", str(res))
+	_assert_true(w.has_node("ResurrectMe"), "deleted_scene_node_resurrected", str(res))
+	if w.has_node("ResurrectMe"):
+		var back := w.get_node("ResurrectMe") as Node3D
+		_assert_near(back.position.x, 2.0, 0.0001, "resurrected_node_pos_x")
+		_assert_near(back.position.z, -3.0, 0.0001, "resurrected_node_pos_z")
+	_free_world(w)
+
+func _test_deleted_dynamic_node_reports_unrestorable() -> void:
+	var w := _make_3d_world()
+	await physics_frame
+	var dyn := Node3D.new()
+	dyn.name = "PureDynamicNode"
+	w.add_child(dyn)
+
+	var tx = _load_tx()
+	tx.tx_save(w, "dyn0")
+
+	w.remove_child(dyn)
+	dyn.free()
+
+	var res: Dictionary = tx.tx_restore(w, "dyn0")
+	_assert_true(res.get("ok", false), "dynamic_missing_still_ok", str(res))
+	var missing: Array = res.get("missing_nodes", [])
+	_assert_true(missing.has("PureDynamicNode"), "dynamic_missing_reported", str(res))
+	_free_world(w)
+
+func _test_stacked_rigidbody_jolt_drift_probe() -> void:
+	var w := _make_3d_world()
+	var boxes: Array[RigidBody3D] = []
+	for i in range(3):
+		var rb := RigidBody3D.new()
+		rb.name = "StackBox_%d" % i
+		rb.position = Vector3(0.0 + float(i) * 0.04, 0.55 + float(i) * 1.05, 0.0)
+		var c := CollisionShape3D.new()
+		var s := BoxShape3D.new()
+		s.size = Vector3(1, 1, 1)
+		c.shape = s
+		rb.add_child(c)
+		w.add_child(rb)
+		boxes.append(rb)
+	await physics_frame
+
+	# Let stack settle slightly and checkpoint mid-contact!
+	for _i in range(25):
+		await physics_frame
+
+	var tx = _load_tx()
+	tx.tx_save(w, "stack0")
+
+	for _i in range(60):
+		await physics_frame
+	var base_positions: Array[Vector3] = []
+	for b in boxes:
+		base_positions.append(b.position)
+
+	# Dirty branch: scatter all boxes violently
+	for i in range(boxes.size()):
+		boxes[i].position = Vector3(float(i) * 4.0 - 4.0, 5.0, 3.0)
+		boxes[i].linear_velocity = Vector3(6.0, 4.0, -5.0)
+		boxes[i].angular_velocity = Vector3(3.0, 2.0, 1.0)
+	for _i in range(20):
+		await physics_frame
+
+	tx.tx_restore(w, "stack0")
+	for _i in range(60):
+		await physics_frame
+
+	var max_drift := 0.0
+	for i in range(boxes.size()):
+		max_drift = max(max_drift, boxes[i].position.distance_to(base_positions[i]))
+	print("  [METRIC] jolt_3box_stack_60tick_max_drift=%.6f" % max_drift)
+	# Honest tolerance: report exact solver drift (check within 0.05m for pure-GDScript rollback)
+	_assert_near(max_drift, 0.0, 0.05, "jolt_3box_stack_drift_within_5cm")
 	_free_world(w)
