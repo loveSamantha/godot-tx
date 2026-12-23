@@ -114,6 +114,34 @@ class TestGodotTxMcpE2E(unittest.TestCase):
             self.assertFalse(r_bad.get("ok"))
             self.assertEqual(r_bad.get("error"), "ERR_CHECKPOINT_NOT_FOUND")
 
+            # 1b. Real keyboard input injection (tx_input): NO teleport!
+            # Walk East (KEY_D) for 45 ticks, check diff shows +X movement, restore, walk North (KEY_W).
+            r_save_walk = _send_cmd(port, {"cmd": "tx_save", "id": "walk_c0"})
+            self.assertTrue(r_save_walk.get("ok"), r_save_walk)
+
+            r_in_bad = _send_cmd(port, {"cmd": "tx_input", "keys": [], "ticks": 10})
+            self.assertFalse(r_in_bad.get("ok"))
+            self.assertEqual(r_in_bad.get("error"), "ERR_MISSING_KEYS")
+
+            r_walk_east = _send_cmd(port, {"cmd": "tx_input", "keys": ["D"], "ticks": 45})
+            self.assertTrue(r_walk_east.get("ok"), r_walk_east)
+            diff_east = _send_cmd(port, {"cmd": "tx_diff", "id": "walk_c0"})
+            p_change = diff_east["changed"].get("Player", {}).get("position", {})
+            self.assertTrue(p_change, f"Expected Player position change after holding D: {diff_east}")
+            self.assertGreater(p_change["to"][0], p_change["from"][0] + 1.0, p_change)
+
+            # Roll back to spawn and walk North (W) — verify X returns to spawn!
+            _send_cmd(port, {"cmd": "tx_restore", "id": "walk_c0"})
+            r_walk_north = _send_cmd(port, {"cmd": "tx_input", "keys": ["W"], "ticks": 45})
+            self.assertTrue(r_walk_north.get("ok"), r_walk_north)
+            diff_north = _send_cmd(port, {"cmd": "tx_diff", "id": "walk_c0"})
+            pn = diff_north["changed"].get("Player", {}).get("position", {})
+            self.assertTrue(pn, f"Expected Player position change after holding W: {diff_north}")
+            self.assertLess(pn["to"][2], pn["from"][2] - 1.0, pn)
+            self.assertAlmostEqual(pn["to"][0], pn["from"][0], delta=0.05)
+
+            _send_cmd(port, {"cmd": "tx_drop", "id": "walk_c0"})
+
             # 2. Standard MCP JSON-RPC 2.0 over stdio
             mcp_proc = subprocess.Popen(
                 ["python", MCP_SCRIPT, "--stdio", "--port", str(port)],
@@ -139,7 +167,9 @@ class TestGodotTxMcpE2E(unittest.TestCase):
 
                 self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "godot-tx")
                 tool_names = {t["name"] for t in responses[1]["result"]["tools"]}
-                self.assertTrue({"tx_save", "tx_restore", "tx_diff", "tx_list", "tx_drop", "tx_step", "tx_set"}.issubset(tool_names))
+                self.assertTrue(
+                    {"tx_save", "tx_restore", "tx_diff", "tx_list", "tx_drop", "tx_step", "tx_set", "tx_input"}.issubset(tool_names)
+                )
 
                 list_payload = json.loads(responses[2]["result"]["content"][0]["text"])
                 self.assertIn("mcp_cp0", list_payload["checkpoints"])
@@ -149,12 +179,18 @@ class TestGodotTxMcpE2E(unittest.TestCase):
             finally:
                 mcp_proc.terminate()
                 mcp_proc.wait(timeout=3)
+                for s in (mcp_proc.stdin, mcp_proc.stdout, mcp_proc.stderr):
+                    if s:
+                        s.close()
 
             _send_cmd(port, {"cmd": "tx_quit"})
         finally:
             if godot_proc.poll() is None:
                 godot_proc.terminate()
                 godot_proc.wait(timeout=5)
+            for s in (godot_proc.stdout, godot_proc.stderr):
+                if s:
+                    s.close()
 
 
 if __name__ == "__main__":
