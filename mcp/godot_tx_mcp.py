@@ -52,6 +52,18 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "tx_audit_ux",
+        "description": "Compare current state vs checkpoint and emit UX_SILENT_STATE_CHANGE warnings if gameplay state changed with zero visible UI/Control feedback.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "Checkpoint identifier"},
+                "state_keys": {"type": "array", "items": {"type": "string"}, "description": "Optional list of gameplay state field names to monitor"},
+            },
+            "required": ["id"],
+        },
+    },
+    {
         "name": "tx_list",
         "description": "List all active checkpoint identifiers.",
         "inputSchema": {"type": "object", "properties": {}},

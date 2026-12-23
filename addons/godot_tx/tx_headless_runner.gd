@@ -188,6 +188,13 @@ func _handle_line(line: String) -> void:
 		"tx_diff":
 			var cid := str(req.get("id", ""))
 			_reply(_tx.tx_diff(_target, cid))
+		"tx_audit_ux":
+			var cid := str(req.get("id", ""))
+			var keys_raw = req.get("state_keys", null)
+			if keys_raw is Array:
+				_reply(_tx.tx_audit_ux(_target, cid, keys_raw))
+			else:
+				_reply(_tx.tx_audit_ux(_target, cid))
 		"tx_list":
 			_reply({"ok": true, "checkpoints": _tx.tx_list()})
 		"tx_drop":

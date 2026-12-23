@@ -205,6 +205,25 @@ func _capture_node_state(node: Node) -> Dictionary:
 		props["angular_velocity"] = rb2.angular_velocity
 		props["sleeping"] = rb2.sleeping
 
+	if node is Control:
+		var ctrl := node as Control
+		props["visible"] = ctrl.visible
+		props["modulate"] = ctrl.modulate
+		entry_tag_ui(props, true)
+	elif node is CanvasLayer:
+		props["visible"] = (node as CanvasLayer).visible
+
+	if node is Label:
+		props["text"] = (node as Label).text
+	elif node is RichTextLabel:
+		props["text"] = (node as RichTextLabel).text
+	elif node is Button:
+		var btn := node as Button
+		props["text"] = btn.text
+		props["disabled"] = btn.disabled
+	elif node is Range:
+		props["value"] = (node as Range).value
+
 	if node is AnimationPlayer:
 		var ap := node as AnimationPlayer
 		props["anim_current"] = ap.current_animation
@@ -280,6 +299,29 @@ func _restore_node_state(node: Node, entry: Dictionary) -> void:
 		if props.has("sleeping"):
 			rb2.sleeping = props["sleeping"]
 
+	if node is Control:
+		var ctrl := node as Control
+		if props.has("visible"):
+			ctrl.visible = props["visible"]
+		if props.has("modulate"):
+			ctrl.modulate = props["modulate"]
+	elif node is CanvasLayer:
+		if props.has("visible"):
+			(node as CanvasLayer).visible = props["visible"]
+
+	if node is Label and props.has("text"):
+		(node as Label).text = props["text"]
+	elif node is RichTextLabel and props.has("text"):
+		(node as RichTextLabel).text = props["text"]
+	elif node is Button:
+		var btn := node as Button
+		if props.has("text"):
+			btn.text = props["text"]
+		if props.has("disabled"):
+			btn.disabled = props["disabled"]
+	elif node is Range and props.has("value"):
+		(node as Range).value = props["value"]
+
 	if node is AnimationPlayer and props.has("anim_current"):
 		var ap := node as AnimationPlayer
 		var anim_name: String = props["anim_current"]
@@ -304,6 +346,50 @@ func _restore_node_state(node: Node, entry: Dictionary) -> void:
 			var rs: Dictionary = rng_states[rname]
 			(rng_obj as RandomNumberGenerator).seed = int(rs["seed"])
 			(rng_obj as RandomNumberGenerator).state = int(rs["state"])
+
+func entry_tag_ui(props: Dictionary, is_ui: bool) -> void:
+	props["ui_node"] = is_ui
+
+func tx_audit_ux(root: Node, id: String, state_keys: Array = ["hp", "has_key", "game_state", "state", "score", "coins"]) -> Dictionary:
+	var diff := tx_diff(root, id)
+	if not bool(diff.get("ok", false)):
+		return diff
+
+	var changed: Dictionary = diff.get("changed", {})
+	var state_changes: Array[Dictionary] = []
+	var ui_changes: Array[String] = []
+	var saved_nodes: Dictionary = _checkpoints[id]["nodes"]
+
+	for p in changed.keys():
+		var fields: Dictionary = changed[p]
+		var saved_props: Dictionary = saved_nodes.get(p, {}).get("props", {})
+		var is_ui: bool = bool(saved_props.get("ui_node", false)) or fields.has("text") or (fields.has("visible") and str(p).begins_with("HUD"))
+		if is_ui:
+			ui_changes.append(str(p))
+		for fname in fields.keys():
+			if state_keys.has(str(fname)):
+				state_changes.append({
+					"node": str(p),
+					"field": str(fname),
+					"from": fields[fname].get("from"),
+					"to": fields[fname].get("to"),
+				})
+
+	var warnings: Array[Dictionary] = []
+	if not state_changes.is_empty() and ui_changes.is_empty():
+		warnings.append({
+			"code": "UX_SILENT_STATE_CHANGE",
+			"message": "Gameplay state changed with zero UI/Control feedback changes.",
+			"state_changes": state_changes,
+		})
+
+	return {
+		"ok": true,
+		"id": id,
+		"state_changes": state_changes,
+		"ui_changes": ui_changes,
+		"warnings": warnings,
+	}
 
 func _diff_node_entry(old_entry: Dictionary, new_entry: Dictionary) -> Dictionary:
 	var out: Dictionary = {}
