@@ -57,10 +57,29 @@ func tx_restore(root: Node, id: String) -> Dictionary:
 				removed_spawned.append(p)
 
 	# 2. Restore captured properties, deep-copied collections, and RNG states.
+	# Re-instantiate deleted scene-backed nodes (in parent-before-child order) when possible.
 	var restored_count := 0
+	var resurrected_nodes: Array[String] = []
 	var missing_nodes: Array[String] = []
 	for p in snap["order"]:
 		var n := root if p == "." else root.get_node_or_null(NodePath(p))
+		if n == null or not is_instance_valid(n):
+			var entry: Dictionary = saved_nodes[p]
+			var spath: String = str(entry.get("scene_file_path", ""))
+			if spath != "" and ResourceLoader.exists(spath):
+				var parent_rel: String = str(entry.get("parent_path", "."))
+				var parent_node := root if parent_rel == "." else root.get_node_or_null(NodePath(parent_rel))
+				if parent_node != null and is_instance_valid(parent_node):
+					var packed := load(spath) as PackedScene
+					if packed != null:
+						var inst := packed.instantiate()
+						inst.name = str(entry.get("node_name", inst.name))
+						parent_node.add_child(inst)
+						var idx: int = int(entry.get("child_index", -1))
+						if idx >= 0 and idx < parent_node.get_child_count():
+							parent_node.move_child(inst, idx)
+						n = inst
+						resurrected_nodes.append(p)
 		if n == null or not is_instance_valid(n):
 			missing_nodes.append(p)
 			continue
@@ -73,6 +92,7 @@ func tx_restore(root: Node, id: String) -> Dictionary:
 		"id": id,
 		"restored_nodes": restored_count,
 		"removed_spawned": removed_spawned.size(),
+		"resurrected_nodes": resurrected_nodes,
 		"missing_nodes": missing_nodes,
 		"elapsed_ms": snappedf(elapsed_us / 1000.0, 0.001),
 	}
@@ -136,7 +156,17 @@ func _collect_paths(root: Node, node: Node, out_paths: Array[String]) -> void:
 
 func _capture_recursive(root: Node, node: Node, out_nodes: Dictionary, out_order: Array[String]) -> void:
 	var rel := "." if node == root else str(root.get_path_to(node))
-	out_nodes[rel] = _capture_node_state(node)
+	var entry := _capture_node_state(node)
+	entry["node_name"] = str(node.name)
+	entry["scene_file_path"] = node.scene_file_path
+	if node == root or node.get_parent() == null:
+		entry["parent_path"] = ""
+		entry["child_index"] = -1
+	else:
+		var parent := node.get_parent()
+		entry["parent_path"] = "." if parent == root else str(root.get_path_to(parent))
+		entry["child_index"] = node.get_index()
+	out_nodes[rel] = entry
 	out_order.append(rel)
 	for child in node.get_children():
 		_capture_recursive(root, child, out_nodes, out_order)
