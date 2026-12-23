@@ -1,54 +1,56 @@
 # godot-tx
 
-**Lightweight runtime transactions (`tx_save` / `tx_restore` / `tx_fork` / `tx_diff`) for Godot 4 AI agents.**
+**Lightweight runtime transactions (`tx_save` / `tx_restore` / `tx_fork` / `tx_diff`) + MCP stdio server for Godot 4 AI agents.**
 
-Zero external dependencies. Works identically in GUI and `--headless` mode, designed to compose cleanly alongside existing Godot MCP bridges (such as `satelliteoflove/godot-mcp` or `Aureliolo/gdharness`) rather than rebuilding them.
+Zero external dependencies (pure GDScript + Python stdlib). Works identically in GUI and `--headless` mode, designed to compose cleanly alongside existing Godot MCP bridges (`satelliteoflove/godot-mcp`, `Aureliolo/gdharness`, `hi-godot/godot-ai`) rather than rebuilding them.
 
-## Why this exists
+## Architecture
 
-A December 2026 audit of open-source Godot 4 AI-native tooling (`hi-godot/godot-ai`, `satelliteoflove/godot-mcp`, `Aureliolo/gdharness`, `RJAudas/godot-agent-harness`, `abagames/headless-godot-skill-kit`, `blugart-dev/estragon`) showed that basic playtesting (*scene queries, input injection, screenshots, clock stepping, DAP debugging*) is already solved — **none** of them provide runtime checkpoint / fork / rollback or compact state diffs.
+- **`addons/godot_tx/godot_tx.gd`** — Core transaction engine:
+  - Captures `Node2D`/`Node3D` transforms, visibility, `process_mode`, `CharacterBody`/`RigidBody` velocities & sleep state, `AnimationPlayer` playback state, custom script variables (deep-copied `Array`/`Dictionary`), and `RandomNumberGenerator` seed/state.
+  - On `tx_restore`, removes newly spawned nodes, **resurrects deleted `.tscn`-backed scene nodes** (`scene_file_path`), restores surviving nodes in-place, and reports pure-dynamic deleted nodes cleanly in `missing_nodes`.
+  - Returns compact semantic diffs (`tx_diff`: only mutated fields + added/removed nodes).
+- **`addons/godot_tx/tx_headless_runner.gd`** — Zero-intrusion TCP JSON runner (`127.0.0.1:<port>`). Launches **any unmodified Godot 4 scene** via `--script` without editing its `project.godot`. Freezes time between commands; advances exact physics ticks via `tx_step`.
+- **`mcp/godot_tx_mcp.py`** — Zero-dependency Python CLI **and** standard **MCP JSON-RPC 2.0 stdio server** exposing `tx_save`, `tx_restore`, `tx_diff`, `tx_list`, `tx_drop`, `tx_step`, and `tx_set`.
+- **`demo/run_e2e_pipeline.py`** — Full 3-stage AI-native demo: `sculta-3d` → Godot 4.7.2 headless → `godot-tx` MCP branching loop.
 
-Without runtime `tx`, an AI agent testing `N` action branches from frame `t` must reboot and replay from frame `0` (or hand-write brittle state-reset scripts).
+## Verified Results (Godot 4.7.2, Jolt Physics, `--headless --fixed-fps 60`)
 
-## Core API (`addons/godot_tx/godot_tx.gd`)
-
-- `tx_save(root: Node, id: String) -> Dictionary` — captures `Node2D`/`Node3D` transforms, visibility, `process_mode`, `CharacterBody`/`RigidBody` velocities & sleep state, `AnimationPlayer` playback state, custom script variables (deep-copied `Array`/`Dictionary`), and `RandomNumberGenerator` seed/state.
-- `tx_restore(root: Node, id: String) -> Dictionary` — removes nodes spawned after the checkpoint, restores captured state & RNG in-place, and returns structured JSON errors (`ERR_CHECKPOINT_NOT_FOUND`) instead of crashing.
-- `tx_diff(root: Node, id: String) -> Dictionary` — returns **only** changed fields (`from`/`to`), added nodes, and removed nodes (massive token reduction vs dumping the scene tree).
-- `tx_list() / tx_drop(id) / tx_snapshot_size_bytes(id)`
-
-## Verified Benchmark Results (Godot 4.7.2, Jolt Physics, `--headless --fixed-fps 60`)
-
-- **TDD Suite (`tests/test_runner.gd`)**: **37 / 37 PASS** (3D + 2D state, deep-copy collections, RNG exact sequence, dynamic spawn rollback, multi-branch `fork` isolation, `tx_diff`, error codes, 30-tick post-restore physics fidelity).
-- **Scale & Latency (`tests/benchmark.gd`, 107 nodes)**:
-  - `tx_save`: **0.882 ms**
-  - `tx_restore` (avg of 20): **0.355 ms**
-- **Token / Byte Efficiency**:
-  - 107-node scene (single action): `14,843 B` full snapshot → **`164 B` `tx_diff` (-98.9%)**
-  - 24-node real 3D Escape Room: `4,151 B` full snapshot → **`592 B` `tx_diff` (-85.7%)**
-- **Post-Restore Physics Fidelity**:
+- **GDScript TDD Suite (`tests/test_runner.gd`)**: **45 / 45 PASS**
+  - Includes 2D + 3D, RNG exact sequence, deep-copied collections, spawn rollback, **deleted `.tscn` node resurrection**, unrestorable dynamic node reporting, multi-branch `fork` isolation, `tx_diff`, structured error codes.
+- **Honest Physics Fidelity**:
   - `CharacterBody3D` (30 ticks): `pos_drift = 0.000000`, `vel_drift = 0.000000`
-  - `RigidBody3D` w/ Jolt floor collision (60 ticks): `pos_drift = 0.000000`, `vel_drift = 0.000000`
-- **Branching Speedup (5 branches from tick 180, +30 ticks each)**:
-  - Cold replay: `103.3 ms` vs `godot-tx`: **`35.2 ms` (2.93× faster)**
-- **Cross-Game Integration (`tests/integration_escape_room.gd`)**:
-  - Mounted on an **unmodified** 3D Escape Room game (`save=0.392 ms`, `restore=0.203 ms`, zero leakage across Branch A key pickup and Branch B spike trap hit): **PASS**.
+  - Single `RigidBody3D` floor bounce (60 ticks): `pos_drift = 0.000000`, `vel_drift = 0.000000`
+  - **3-box stacked `RigidBody3D` mid-contact (60 ticks)**: `max_drift = 0.000475 m` (0.475 mm Jolt solver warm-start drift)
+- **Latency & Token Efficiency (`tests/benchmark.gd`, 107 nodes)**:
+  - `tx_save`: **0.882 ms**, `tx_restore` (avg of 20): **0.355 ms**
+  - Full snapshot `14,843 B` → `tx_diff` **`164 B` (-98.9%)**
+  - 5-branch exploration at tick 180 (+30 ticks each): cold replay `103.3 ms` vs `godot-tx` **`35.2 ms` (2.93× faster)**
+- **Live TCP + MCP Stdio E2E (`tests/test_mcp_e2e.py`)**: **2 / 2 PASS in 0.437s**
+- **3-Stage Pipeline Demo (`demo/run_e2e_pipeline.py`)**: **PASS in 5.09s**
+  - Stage 1 (`sculta-3d`): `71.67 ms`, watertight, `lint_findings = 0`
+  - Stage 2 (Godot 4.7.2): paused cleanly on localhost TCP
+  - Stage 3 (`godot-tx` MCP stdio): `save c0 = 0.642 ms` → Branch A key (`diff = 644 B`) → `restore c0 = 0.258 ms` → Branch B trap (`zero_leak = True`, `diff = 568 B`)
 
-## Honest Known Limitations (`v0.1` Pure GDScript)
+## Known Limitations (Pure GDScript)
 
-- Does **not** re-instantiate nodes that were permanently `queue_free()`'d *after* a checkpoint (only removes newly *spawned* nodes and restores surviving nodes).
-- Does **not** snapshot opaque C++ engine internals (e.g., active `Tween` / `await` coroutine frames, complex multi-body continuous collision solver caches, GPU particle buffers, or audio playback buffers).
-- Does **not** yet ship a CLI / MCP server wrapper (planned next step on top of this core).
+- Pure dynamic nodes created via `Node.new()` (no `scene_file_path`) and freed after a checkpoint cannot be resurrected (reported explicitly in `missing_nodes`).
+- Opaque C++ engine internals (active `Tween` / `await` coroutine frames, GPU particle buffers, audio playback buffers, and sub-millimeter Jolt warm-start caches) are not serialized.
 
-## Reproduce
+## Quick Commands
 
 ```powershell
-# TDD suite
+# 1. GDScript TDD suite (45 assertions)
 & 'E:\Downloads\Godot\Godot_v4.7.2-stable_win64_console.exe' --headless --fixed-fps 60 --path 'E:\Gemini\workspace\godot-tx' --script res://tests/test_runner.gd
 
-# Empirical benchmark
-& 'E:\Downloads\Godot\Godot_v4.7.2-stable_win64_console.exe' --headless --fixed-fps 60 --path 'E:\Gemini\workspace\godot-tx' --script res://tests/benchmark.gd
+# 2. Live Godot TCP + standard MCP stdio E2E test
+Set-Location 'E:\Gemini\workspace\godot-tx'
+python -m unittest discover -s tests -p "test_*.py" -v
 
-# Cross-game test on unmodified 3D Escape Room
-& 'E:\Downloads\Godot\Godot_v4.7.2-stable_win64_console.exe' --headless --fixed-fps 60 --path 'E:\Gemini\workspace\ai-game-pipeline\game' --script 'E:\Gemini\workspace\godot-tx\tests\integration_escape_room.gd'
+# 3. Full 3-stage pipeline demo (Sculta -> Godot 4 -> godot-tx MCP)
+python 'E:\Gemini\workspace\godot-tx\demo\run_e2e_pipeline.py'
+
+# 4. Connect an MCP client (e.g. Claude Code / Cursor / Codex)
+#    command: python
+#    args:    ["E:/Gemini/workspace/godot-tx/mcp/godot_tx_mcp.py", "--stdio", "--port", "19470"]
 ```

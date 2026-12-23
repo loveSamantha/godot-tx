@@ -71,17 +71,23 @@ class TestGodotTxMcpE2E(unittest.TestCase):
             text=True,
         )
         try:
-            # Wait for TCP server ready
+            # Wait for Godot to print GODOT_TX_READY (deterministic, zero wasted retries)
             ready = False
-            for _ in range(50):
-                try:
-                    pong = _send_cmd(port, {"cmd": "ping"}, timeout=0.5)
-                    if pong.get("ok"):
-                        ready = True
-                        break
-                except OSError:
-                    time.sleep(0.1)
-            self.assertTrue(ready, "Godot tx TCP server did not become ready")
+            assert godot_proc.stdout is not None
+            deadline = time.time() + 10.0
+            while time.time() < deadline:
+                line = godot_proc.stdout.readline()
+                if "GODOT_TX_READY:" in line:
+                    ready = True
+                    break
+                if godot_proc.poll() is not None:
+                    break
+            if not ready:
+                err_txt = godot_proc.stderr.read() if godot_proc.stderr else ""
+                self.fail(f"Godot tx TCP server did not become ready. stderr={err_txt}")
+
+            pong = _send_cmd(port, {"cmd": "ping"}, timeout=3.0)
+            self.assertTrue(pong.get("ok"), pong)
 
             # 1. Direct TCP: save -> mutate (pick key via teleport + step) -> diff -> restore
             r_save = _send_cmd(port, {"cmd": "tx_save", "id": "mcp_cp0"})
