@@ -101,6 +101,8 @@ func _run_all() -> void:
 		await _test_deleted_scene_node_resurrection()
 		await _test_deleted_dynamic_node_reports_unrestorable()
 		await _test_stacked_rigidbody_jolt_drift_probe()
+		await _test_ui_control_diff_and_restore()
+		await _test_ux_silent_state_change_detection()
 	else:
 		print("  [RED] Skipping behavioral tests: res://addons/godot_tx/godot_tx.gd not implemented yet.")
 
@@ -399,4 +401,66 @@ func _test_stacked_rigidbody_jolt_drift_probe() -> void:
 	print("  [METRIC] jolt_3box_stack_60tick_max_drift=%.6f" % max_drift)
 	# Honest tolerance: report exact solver drift (check within 0.05m for pure-GDScript rollback)
 	_assert_near(max_drift, 0.0, 0.05, "jolt_3box_stack_drift_within_5cm")
+	_free_world(w)
+
+func _test_ui_control_diff_and_restore() -> void:
+	var w := _make_3d_world()
+	var hud := CanvasLayer.new()
+	hud.name = "HUD"
+	var lbl := Label.new()
+	lbl.name = "StatusLabel"
+	lbl.text = "HP: 3/3"
+	var banner := Label.new()
+	banner.name = "Banner"
+	banner.text = ""
+	banner.visible = false
+	hud.add_child(lbl)
+	hud.add_child(banner)
+	w.add_child(hud)
+	await physics_frame
+
+	var tx = _load_tx()
+	tx.tx_save(w, "ui0")
+
+	lbl.text = "HP: 0/3"
+	banner.text = "YOU DIED"
+	banner.visible = true
+
+	var diff: Dictionary = tx.tx_diff(w, "ui0")
+	_assert_true(diff.get("changed", {}).has("HUD/StatusLabel"), "ui_diff_captures_label_node", str(diff))
+	_assert_eq(diff.get("changed", {}).get("HUD/StatusLabel", {}).get("text", {}).get("to", ""), "HP: 0/3", "ui_diff_captures_label_text")
+	_assert_eq(diff.get("changed", {}).get("HUD/Banner", {}).get("visible", {}).get("to", false), true, "ui_diff_captures_banner_visible")
+
+	tx.tx_restore(w, "ui0")
+	_assert_eq(lbl.text, "HP: 3/3", "ui_restore_label_text")
+	_assert_eq(banner.visible, false, "ui_restore_banner_visible")
+	_free_world(w)
+
+func _test_ux_silent_state_change_detection() -> void:
+	var w := _make_3d_world()
+	var hud := CanvasLayer.new()
+	hud.name = "HUD"
+	var lbl := Label.new()
+	lbl.name = "HpLabel"
+	lbl.text = "HP: 3"
+	hud.add_child(lbl)
+	w.add_child(hud)
+	await physics_frame
+
+	var tx = _load_tx()
+	tx.tx_save(w, "ux0")
+
+	# Case 1: Reproduce the real user-caught bug — hp drops, UI stays completely silent!
+	w.hp = 0
+	var audit_bad: Dictionary = tx.tx_audit_ux(w, "ux0")
+	_assert_true(audit_bad.get("ok", false), "ux_audit_returns_ok_dict", str(audit_bad))
+	var warns: Array = audit_bad.get("warnings", [])
+	_assert_true(warns.size() > 0, "ux_audit_warns_on_silent_hp_change", str(audit_bad))
+	if warns.size() > 0:
+		_assert_eq(warns[0].get("code", ""), "UX_SILENT_STATE_CHANGE", "ux_audit_warning_code")
+
+	# Case 2: Now update visible UI feedback -> warning must disappear!
+	lbl.text = "HP: 0 - YOU DIED"
+	var audit_good: Dictionary = tx.tx_audit_ux(w, "ux0")
+	_assert_eq(audit_good.get("warnings", []).size(), 0, "ux_audit_clean_when_ui_updates")
 	_free_world(w)
