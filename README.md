@@ -12,7 +12,7 @@ Zero external dependencies (pure GDScript + Python stdlib). Works identically in
   - Returns compact semantic diffs (`tx_diff`: only mutated fields + added/removed nodes).
   - **`tx_audit_ux`**: emits `UX_SILENT_STATE_CHANGE` warnings when gameplay state changes (`hp`, `has_key`, `game_state`, etc.) with zero visible UI/Control feedback changes.
 - **`addons/godot_tx/tx_headless_runner.gd`** — Zero-intrusion TCP JSON runner (`127.0.0.1:<port>`). Launches **any unmodified Godot 4 scene** via `--script` without editing its `project.godot`. Freezes time between commands; advances exact physics ticks via `tx_step`.
-- **`mcp/godot_tx_mcp.py`** — Zero-dependency Python CLI **and** standard **MCP JSON-RPC 2.0 stdio server** exposing `tx_save`, `tx_restore`, `tx_diff`, `tx_list`, `tx_drop`, `tx_step`, `tx_set`, and **`tx_input`** (real keyboard / `InputMap` holds for `N` fixed physics ticks with automatic release on completion).
+- **`mcp/godot_tx_mcp.py`** — Zero-dependency Python CLI **and** standard **MCP JSON-RPC 2.0 stdio server** exposing `tx_save`, `tx_restore`, `tx_diff`, `tx_audit_ux`, `tx_list`, `tx_drop`, `tx_step`, `tx_set`, `tx_input`, and **`tx_run_until`** (zero-contract event-driven execution: runs 60Hz real inputs until `prop_changed`, `near_node`, `stuck`, or `max_ticks`, then freezes and returns `wake_reason` + `tx_diff` + `tx_audit_ux`).
 - **`demo/run_e2e_pipeline.py`** — Full 3-stage AI-native demo: `sculta-3d` → Godot 4.7.2 headless → `godot-tx` MCP branching loop.
 
 ## Verified Results (Godot 4.7.2, Jolt Physics, `--headless --fixed-fps 60`)
@@ -27,7 +27,7 @@ Zero external dependencies (pure GDScript + Python stdlib). Works identically in
   - `tx_save`: **0.882 ms**, `tx_restore` (avg of 20): **0.355 ms**
   - Full snapshot `14,843 B` → `tx_diff` **`164 B` (-98.9%)**
   - 5-branch exploration at tick 180 (+30 ticks each): cold replay `103.3 ms` vs `godot-tx` **`35.2 ms` (2.93× faster)**
-- **Live TCP + MCP Stdio E2E (`tests/test_mcp_e2e.py`)**: **2 / 2 PASS in 0.418s** (includes real keyboard walking `D` → `tx_diff` → `tx_restore` → `W` → `tx_diff` with zero teleport and zero state leakage, zero warnings)
+- **Live TCP + MCP Stdio E2E (`tests/test_mcp_e2e.py`, `tests/test_run_until.py`)**: **3 / 3 PASS in 0.947s** (covers real keyboard walking `D`/`W`, rollback, MCP JSON-RPC 2.0, and zero-contract interrupts: `stuck`, `near_node` [xz plane], and `prop_changed`)
 - **Swinging Pendulum Axe Timing Demo (`demo/test_pendulum_timing.py`)**:
   - 12 real-time timing trials from a single checkpoint (`wait = 0..88 ticks` → real sustained `tx_input(['A'], 40 ticks)` with **zero teleport** and exact pendulum phase rollback): mapped **7 SAFE windows `[8, 16, 24, 32, 40, 48, 88]`** and **5 HIT windows `[0, 56, 64, 72, 80]`** (`diff = 655–950 B`).
 - **3-Stage Pipeline Demo (`demo/run_e2e_pipeline.py`)**: **PASS in 5.09s**

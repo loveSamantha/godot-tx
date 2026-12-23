@@ -100,6 +100,25 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "tx_run_until",
+        "description": "Zero-contract event-driven execution: hold optional keys/actions at 60Hz until any wake_on interrupt fires (prop_changed, near_node, stuck) or max_ticks is reached, then freeze and return wake_reason + compact tx_diff + tx_audit_ux.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "keys": {"type": "array", "items": {"type": "string"}},
+                "actions": {"type": "array", "items": {"type": "string"}},
+                "max_ticks": {"type": "integer", "minimum": 1},
+                "checkpoint_id": {"type": "string", "description": "Optional checkpoint id to attach diff and ux_audit on wake"},
+                "wake_on": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Interrupt rules: {type:'prop_changed',path,prop} | {type:'near_node',path,target,radius,mode} | {type:'stuck',path,min_dist,ticks}",
+                },
+            },
+            "required": ["max_ticks", "wake_on"],
+        },
+    },
+    {
         "name": "tx_input",
         "description": "Hold real keyboard keys (e.g. ['D'], ['W','SPACE']) and/or Godot InputMap actions for N fixed physics ticks, then release cleanly and freeze again.",
         "inputSchema": {

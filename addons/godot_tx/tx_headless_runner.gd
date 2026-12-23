@@ -19,6 +19,10 @@ var _pending_step_reply: bool = false
 var _pending_reply_kind: String = "step"
 var _held_keycodes: Array[int] = []
 var _held_actions: Array[String] = []
+var _until_rules: Array = []
+var _until_baselines: Dictionary = {}
+var _until_elapsed: int = 0
+var _until_checkpoint_id: String = ""
 
 func _init() -> void:
 	call_deferred("_boot")
@@ -103,17 +107,142 @@ func _physics_process(_delta: float) -> bool:
 	if not _stepping:
 		return false
 	_step_remaining -= 1
-	if _step_remaining <= 0:
+	_until_elapsed += 1
+
+	var wake_reason: Dictionary = {}
+	if _pending_reply_kind == "run_until":
+		wake_reason = _evaluate_wake_rules()
+
+	if not wake_reason.is_empty() or _step_remaining <= 0:
 		_release_held_inputs()
 		_stepping = false
 		paused = true
 		if _pending_step_reply:
 			_pending_step_reply = false
-			if _pending_reply_kind == "input":
-				_reply({"ok": true, "stepped_ticks": _last_step_ticks})
+			if _pending_reply_kind == "run_until":
+				var reason := wake_reason if not wake_reason.is_empty() else {"type": "max_ticks"}
+				var resp := {
+					"ok": true,
+					"ticks_elapsed": _until_elapsed,
+					"wake_reason": reason,
+				}
+				if _until_checkpoint_id != "":
+					resp["diff"] = _tx.tx_diff(_target, _until_checkpoint_id)
+					resp["ux_audit"] = _tx.tx_audit_ux(_target, _until_checkpoint_id)
+				_until_rules = []
+				_until_baselines = {}
+				_reply(resp)
 			else:
 				_reply({"ok": true, "stepped_ticks": _last_step_ticks})
 	return false
+
+func _prepare_wake_baselines(rules: Array) -> void:
+	_until_baselines = {}
+	for i in range(rules.size()):
+		var rule: Dictionary = rules[i]
+		var rtype := str(rule.get("type", ""))
+		if rtype == "prop_changed":
+			var n := _get_node_rel(str(rule.get("path", ".")))
+			if n != null:
+				_until_baselines[str(i)] = n.get(str(rule.get("prop", "")))
+		elif rtype == "stuck":
+			var n := _get_node_rel(str(rule.get("path", ".")))
+			if n is Node3D:
+				_until_baselines[str(i)] = {"pos": (n as Node3D).global_position, "still_ticks": 0}
+			elif n is Node2D:
+				_until_baselines[str(i)] = {"pos": (n as Node2D).global_position, "still_ticks": 0}
+
+func _evaluate_wake_rules() -> Dictionary:
+	for i in range(_until_rules.size()):
+		var rule: Dictionary = _until_rules[i]
+		var rtype := str(rule.get("type", ""))
+		var key := str(i)
+
+		if rtype == "prop_changed":
+			var p := str(rule.get("path", "."))
+			var prop := str(rule.get("prop", ""))
+			var n := _get_node_rel(p)
+			if n != null and _until_baselines.has(key):
+				var cur = n.get(prop)
+				if cur != _until_baselines[key]:
+					return {
+						"type": "prop_changed",
+						"path": p,
+						"prop": prop,
+						"from": _tx._serialize_for_json(_until_baselines[key]),
+						"to": _tx._serialize_for_json(cur),
+					}
+		elif rtype == "near_node":
+			var a := _get_node_rel(str(rule.get("path", ".")))
+			var b := _get_node_rel(str(rule.get("target", "")))
+			var radius := float(rule.get("radius", 1.5))
+			var mode := str(rule.get("mode", "xz"))
+			if a != null and b != null:
+				var dist := 999999.0
+				if a is Node3D and b is Node3D:
+					var pa := (a as Node3D).global_position
+					var pb := (b as Node3D).global_position
+					if mode == "3d":
+						dist = pa.distance_to(pb)
+					else:
+						dist = Vector2(pa.x, pa.z).distance_to(Vector2(pb.x, pb.z))
+				elif a is Node2D and b is Node2D:
+					dist = (a as Node2D).global_position.distance_to((b as Node2D).global_position)
+				if dist <= radius:
+					return {
+						"type": "near_node",
+						"path": str(rule.get("path", ".")),
+						"target": str(rule.get("target", "")),
+						"distance": snappedf(dist, 0.001),
+					}
+		elif rtype == "stuck":
+			var n := _get_node_rel(str(rule.get("path", ".")))
+			var min_dist := float(rule.get("min_dist", 0.05))
+			var req_ticks := int(rule.get("ticks", 25))
+			if n != null and _until_baselines.has(key):
+				var st: Dictionary = _until_baselines[key]
+				var cur_pos = (n as Node3D).global_position if n is Node3D else (n as Node2D).global_position
+				var moved: float = cur_pos.distance_to(st["pos"])
+				if moved < min_dist:
+					st["still_ticks"] = int(st["still_ticks"]) + 1
+					if int(st["still_ticks"]) >= req_ticks:
+						return {
+							"type": "stuck",
+							"path": str(rule.get("path", ".")),
+							"still_ticks": int(st["still_ticks"]),
+							"pos": _tx._serialize_for_json(cur_pos),
+						}
+				else:
+					st["pos"] = cur_pos
+					st["still_ticks"] = 0
+	return {}
+
+func _get_node_rel(p: String) -> Node:
+	if p == "." or p == "":
+		return _target
+	return _target.get_node_or_null(NodePath(p))
+
+func _apply_inputs(keys_raw, actions_raw) -> String:
+	_release_held_inputs()
+	if keys_raw is Array:
+		for k in (keys_raw as Array):
+			var kc := _resolve_keycode(str(k))
+			if kc == 0:
+				_release_held_inputs()
+				return str(k)
+			var ev := InputEventKey.new()
+			ev.keycode = kc as Key
+			ev.physical_keycode = kc as Key
+			ev.pressed = true
+			Input.parse_input_event(ev)
+			_held_keycodes.append(kc)
+	if actions_raw is Array:
+		for a in (actions_raw as Array):
+			var act := str(a)
+			Input.action_press(act)
+			_held_actions.append(act)
+	Input.flush_buffered_events()
+	return ""
 
 func _release_held_inputs() -> void:
 	for kc in _held_keycodes:
@@ -218,30 +347,34 @@ func _handle_line(line: String) -> void:
 			if not has_keys and not has_actions:
 				_reply({"ok": false, "error": "ERR_MISSING_KEYS"})
 				return
-			_release_held_inputs()
-			if has_keys:
-				for k in (keys_raw as Array):
-					var kc := _resolve_keycode(str(k))
-					if kc == 0:
-						_release_held_inputs()
-						_reply({"ok": false, "error": "ERR_UNKNOWN_KEY", "key": str(k)})
-						return
-					var ev := InputEventKey.new()
-					ev.keycode = kc as Key
-					ev.physical_keycode = kc as Key
-					ev.pressed = true
-					Input.parse_input_event(ev)
-					_held_keycodes.append(kc)
-			if has_actions:
-				for a in (actions_raw as Array):
-					var act := str(a)
-					Input.action_press(act)
-					_held_actions.append(act)
-			Input.flush_buffered_events()
+			var err_in := _apply_inputs(keys_raw, actions_raw)
+			if err_in != "":
+				_reply({"ok": false, "error": "ERR_UNKNOWN_KEY", "key": err_in})
+				return
 			var ticks_in: int = max(1, int(req.get("ticks", 1)))
 			_last_step_ticks = ticks_in
 			_step_remaining = ticks_in
+			_until_elapsed = 0
 			_pending_reply_kind = "input"
+			_pending_step_reply = true
+			_stepping = true
+			paused = false
+		"tx_run_until":
+			var keys_u = req.get("keys", [])
+			var actions_u = req.get("actions", [])
+			var err_u := _apply_inputs(keys_u, actions_u)
+			if err_u != "":
+				_reply({"ok": false, "error": "ERR_UNKNOWN_KEY", "key": err_u})
+				return
+			var rules_raw = req.get("wake_on", [])
+			_until_rules = rules_raw if (rules_raw is Array) else []
+			_until_checkpoint_id = str(req.get("checkpoint_id", ""))
+			_prepare_wake_baselines(_until_rules)
+			var max_t: int = max(1, int(req.get("max_ticks", 120)))
+			_last_step_ticks = max_t
+			_step_remaining = max_t
+			_until_elapsed = 0
+			_pending_reply_kind = "run_until"
 			_pending_step_reply = true
 			_stepping = true
 			paused = false
