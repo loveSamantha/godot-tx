@@ -16,6 +16,9 @@ var _buf: String = ""
 var _stepping: bool = false
 var _step_remaining: int = 0
 var _pending_step_reply: bool = false
+var _pending_reply_kind: String = "step"
+var _held_keycodes: Array[int] = []
+var _held_actions: Array[String] = []
 
 func _init() -> void:
 	call_deferred("_boot")
@@ -101,12 +104,49 @@ func _physics_process(_delta: float) -> bool:
 		return false
 	_step_remaining -= 1
 	if _step_remaining <= 0:
+		_release_held_inputs()
 		_stepping = false
 		paused = true
 		if _pending_step_reply:
 			_pending_step_reply = false
-			_reply({"ok": true, "stepped_ticks": _last_step_ticks})
+			if _pending_reply_kind == "input":
+				_reply({"ok": true, "stepped_ticks": _last_step_ticks})
+			else:
+				_reply({"ok": true, "stepped_ticks": _last_step_ticks})
 	return false
+
+func _release_held_inputs() -> void:
+	for kc in _held_keycodes:
+		var ev := InputEventKey.new()
+		ev.keycode = kc as Key
+		ev.physical_keycode = kc as Key
+		ev.pressed = false
+		Input.parse_input_event(ev)
+	_held_keycodes.clear()
+	for act in _held_actions:
+		Input.action_release(act)
+	_held_actions.clear()
+	Input.flush_buffered_events()
+
+func _resolve_keycode(name: String) -> int:
+	var upper := name.strip_edges().to_upper()
+	match upper:
+		"W": return KEY_W
+		"A": return KEY_A
+		"S": return KEY_S
+		"D": return KEY_D
+		"SPACE": return KEY_SPACE
+		"UP": return KEY_UP
+		"DOWN": return KEY_DOWN
+		"LEFT": return KEY_LEFT
+		"RIGHT": return KEY_RIGHT
+		"ENTER", "RETURN": return KEY_ENTER
+		"ESC", "ESCAPE": return KEY_ESCAPE
+		"SHIFT": return KEY_SHIFT
+		"CTRL": return KEY_CTRL
+		_:
+			var kc := OS.find_keycode_from_string(name)
+			return int(kc) if kc != KEY_NONE else 0
 
 var _last_step_ticks: int = 0
 
@@ -159,6 +199,42 @@ func _handle_line(line: String) -> void:
 			var ticks: int = max(1, int(req.get("ticks", 1)))
 			_last_step_ticks = ticks
 			_step_remaining = ticks
+			_pending_reply_kind = "step"
+			_pending_step_reply = true
+			_stepping = true
+			paused = false
+		"tx_input":
+			var keys_raw = req.get("keys", [])
+			var actions_raw = req.get("actions", [])
+			var has_keys: bool = (keys_raw is Array) and (keys_raw as Array).size() > 0
+			var has_actions: bool = (actions_raw is Array) and (actions_raw as Array).size() > 0
+			if not has_keys and not has_actions:
+				_reply({"ok": false, "error": "ERR_MISSING_KEYS"})
+				return
+			_release_held_inputs()
+			if has_keys:
+				for k in (keys_raw as Array):
+					var kc := _resolve_keycode(str(k))
+					if kc == 0:
+						_release_held_inputs()
+						_reply({"ok": false, "error": "ERR_UNKNOWN_KEY", "key": str(k)})
+						return
+					var ev := InputEventKey.new()
+					ev.keycode = kc as Key
+					ev.physical_keycode = kc as Key
+					ev.pressed = true
+					Input.parse_input_event(ev)
+					_held_keycodes.append(kc)
+			if has_actions:
+				for a in (actions_raw as Array):
+					var act := str(a)
+					Input.action_press(act)
+					_held_actions.append(act)
+			Input.flush_buffered_events()
+			var ticks_in: int = max(1, int(req.get("ticks", 1)))
+			_last_step_ticks = ticks_in
+			_step_remaining = ticks_in
+			_pending_reply_kind = "input"
 			_pending_step_reply = true
 			_stepping = true
 			paused = false

@@ -87,6 +87,19 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["path", "prop", "value"],
         },
     },
+    {
+        "name": "tx_input",
+        "description": "Hold real keyboard keys (e.g. ['D'], ['W','SPACE']) and/or Godot InputMap actions for N fixed physics ticks, then release cleanly and freeze again.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "keys": {"type": "array", "items": {"type": "string"}, "description": "Key names such as W, A, S, D, SPACE, UP, DOWN, LEFT, RIGHT"},
+                "actions": {"type": "array", "items": {"type": "string"}, "description": "Optional Godot InputMap action names"},
+                "ticks": {"type": "integer", "minimum": 1, "description": "Physics ticks to hold the input(s)"},
+            },
+            "required": ["ticks"],
+        },
+    },
 ]
 
 
